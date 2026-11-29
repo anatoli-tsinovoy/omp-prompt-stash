@@ -49,7 +49,7 @@ If the current session has no saved prompts, opening the picker shows an informa
 
 The delete and delete-all keys are configurable. The picker displays its active delete hints.
 
-In Tern, the picker is rendered as Tern's native picker sheet; terminal mode uses pi-tui's picker. `listRows` controls terminal paging and scrolling. `popupWidth` now selects the medium (default) or large picker size rather than an exact cell width.
+In Tern, the picker opens as a native picker sheet; in TUI mode, it opens in the composer area. `listRows` controls terminal paging and scrolling. `popupWidth` now selects the medium (default) or large picker size rather than an exact cell width.
 
 ## Settings
 

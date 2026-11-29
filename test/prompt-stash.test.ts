@@ -103,7 +103,6 @@ function inputEvent(id: string): KeyEvent {
 class FakeUi {
   editor: string;
   readonly notifications: Notification[] = [];
-  readonly overlays: boolean[] = [];
   readonly renders: Readonly<UiProps<"picker">>[] = [];
   private readonly inputs: string[];
   private active: Component | undefined;
@@ -138,11 +137,9 @@ class FakeUi {
       keybindings: Keybindings,
       done: (result: T) => void,
     ) => Component,
-    options?: { overlay?: boolean },
   ): Promise<T> {
     let settled = false;
     const { promise, resolve } = Promise.withResolvers<T>();
-    this.overlays.push(options?.overlay === true);
     this.active = factory(
       this.host,
       plainTheme,
@@ -525,14 +522,14 @@ describe("prompt stash extension factory", () => {
     expect(readStore(path)).toEqual([]);
   });
 
-  test("notifies for an empty popup", async () => {
+  test("notifies without rendering a picker when empty", async () => {
     const api = install();
     const empty = context("empty");
     await command(api).handler([], empty);
     expect(empty.ui.notifications).toEqual([
       { message: "Prompt stash is empty", type: "info" },
     ]);
-    expect(empty.ui.overlays).toHaveLength(0);
+    expect(empty.ui.renders).toHaveLength(0);
   });
 
   test("searches, navigates and pages before restoring the selected prompt", async () => {

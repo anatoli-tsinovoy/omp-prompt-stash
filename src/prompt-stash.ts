@@ -163,7 +163,7 @@ function normalizeKeyId(key: string): string {
   const modifiers = new Set<string>();
   let offset = 0;
 
-  for (;;) {
+  while (true) {
     let found = false;
     for (const modifier of KEY_ID_MODIFIERS) {
       const end = offset + modifier.length;
@@ -500,6 +500,7 @@ async function openStashPopup(ctx: ExtensionContext): Promise<void> {
     return;
   }
 
+  // Tern floats the picker itself; a custom overlay would nest and clip it.
   const restored = await ctx.ui.custom<string | null>(
     (_ui, _theme, _keybindings, done) => {
       const items = signal(initialItems);
@@ -676,14 +677,14 @@ async function openStashPopup(ctx: ExtensionContext): Promise<void> {
               : "No matching stashed prompts"
             : undefined,
         actions,
-        confirm: () =>
-          confirmDeleteAll()
-            ? {
-                text: "Delete all stashed prompts?",
-                act: "deleteAll",
-                label: "Delete all",
-              }
-            : null,
+        confirm: () => {
+          if (!confirmDeleteAll()) return null;
+          return {
+            text: "Delete all stashed prompts?",
+            act: "deleteAll",
+            label: "Delete all",
+          };
+        },
         term: { maxRows: settings.listRows, wrap: false },
         onKey: handleKey,
         onPaste: handlePaste,
@@ -698,7 +699,6 @@ async function openStashPopup(ctx: ExtensionContext): Promise<void> {
 
       return jsx("picker", props);
     },
-    { overlay: true },
   );
 
   if (restored !== null) {
