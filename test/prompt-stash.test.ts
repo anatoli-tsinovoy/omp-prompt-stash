@@ -100,8 +100,52 @@ function inputEvent(id: string): KeyEvent {
   return { id, text, kind: "press", raw: id };
 }
 
+class FakeComposer {
+  parts: readonly unknown[] = [];
+  pendingImages: readonly unknown[] = [];
+  pendingImageLinks: readonly (string | undefined)[] = [];
+  pendingAudios: unknown[] = [];
+  pendingAudioLinks: (string | undefined)[] = [];
+  waiting = false;
+  recalled: boolean | undefined;
+
+  richText() {
+    return this.parts;
+  }
+
+  waitingForAttachments() {
+    return this.waiting;
+  }
+
+  clearDraft({ recall }: { recall: boolean }) {
+    this.recalled = recall;
+    this.setRichText([]);
+    this.pendingAudios = [];
+    this.pendingAudioLinks = [];
+  }
+
+  setRichText(
+    parts: readonly unknown[],
+    images: readonly unknown[] = [],
+    links: readonly (string | undefined)[] = [],
+  ) {
+    this.parts = parts;
+    this.pendingImages = images;
+    this.pendingImageLinks = links;
+  }
+}
+
+class FakeInteractiveMode {
+  private readonly draft = new FakeComposer();
+
+  get composer() {
+    return this.draft;
+  }
+}
+
 class FakeUi {
   editor: string;
+  mode?: FakeInteractiveMode;
   readonly notifications: Notification[] = [];
   readonly renders: Readonly<UiProps<"picker">>[] = [];
   private readonly inputs: string[];
@@ -119,10 +163,17 @@ class FakeUi {
   }
 
   getEditorText(): string {
+    if (this.mode) {
+      return this.mode.composer
+        .richText()
+        .filter((part) => typeof part === "string")
+        .join("");
+    }
     return this.editor;
   }
 
   setEditorText(text: string): void {
+    this.mode?.composer.setRichText(text ? [text] : []);
     this.editor = text;
   }
 
@@ -164,6 +215,7 @@ class FakeUi {
 }
 
 class FakeApi {
+  pi?: { InteractiveMode: typeof FakeInteractiveMode };
   readonly shortcuts: Shortcut[] = [];
   readonly commands: Command[] = [];
   readonly sessionStarts: SessionStart[] = [];
@@ -255,8 +307,13 @@ function context(
   };
 }
 
-function install(): FakeApi {
-  const api = fixture.api;
+function richContext(session: string, inputs: string[] = []) {
+  const ctx = context(session, "", inputs);
+  ctx.ui.mode = new FakeInteractiveMode();
+  return { ctx, composer: ctx.ui.mode.composer };
+}
+
+function install(api = fixture.api): FakeApi {
   const extensionApi = api as unknown as Parameters<typeof promptStash>[0];
   promptStash(extensionApi);
   return api;
@@ -300,6 +357,95 @@ afterEach(() => {
   rmSync(fixture.root, { recursive: true, force: true });
   for (const key of Object.keys(environmentBeforeTest))
     delete environmentBeforeTest[key];
+});
+
+describe("rich prompt stash", () => {
+  const image = { type: "image", mimeType: "image/png", data: "AAAA" };
+  const atom = { type: "image", n: 1, dims: { w: 16, h: 8 } };
+
+  function richApi() {
+    const api = new FakeApi();
+    api.pi = { InteractiveMode: FakeInteractiveMode };
+    return install(api);
+  }
+
+  function composerDescriptor() {
+    return Object.getOwnPropertyDescriptor(
+      FakeInteractiveMode.prototype,
+      "composer",
+    );
+  }
+
+  test("restores an image-only draft after reinstalling without leaving the getter patched", async () => {
+    const original = composerDescriptor();
+    const draft = richContext("image-only");
+    draft.composer.setRichText([atom], [image], [undefined]);
+    await shortcut(richApi()).handler(draft.ctx);
+
+    expect(composerDescriptor()).toEqual(original);
+    expect(draft.composer.richText()).toEqual([]);
+    expect(draft.composer.pendingImages).toEqual([]);
+    expect(draft.composer.recalled).toBeFalse();
+
+    const picker = richContext("image-only", [ENTER]);
+    await command(richApi()).handler([], picker.ctx);
+    expect(composerDescriptor()).toEqual(original);
+    expect(picker.composer.richText()).toEqual([atom]);
+    expect(picker.composer.pendingImages).toEqual([image]);
+    expect(picker.composer.pendingImageLinks).toEqual([undefined]);
+  });
+
+  test("preserves the PR URL, image position and source link after reload", async () => {
+    const parts = [
+      "Review https://github.com/example/project/pull/42 ",
+      atom,
+      " please",
+    ];
+    const links = ["/tmp/screenshot.png"];
+    const draft = richContext("review");
+    draft.composer.setRichText(parts, [image], links);
+    await shortcut(richApi()).handler(draft.ctx);
+
+    const picker = richContext("review", [ENTER]);
+    await command(richApi()).handler([], picker.ctx);
+    expect(picker.composer.richText()).toEqual(parts);
+    expect(picker.composer.pendingImages).toEqual([image]);
+    expect(picker.composer.pendingImageLinks).toEqual(links);
+  });
+
+  test("deduplicates identical drafts but keeps different images with the same display text", async () => {
+    const api = richApi();
+    const other = { ...image, data: "BBBB" };
+    for (const payload of [image, other, other]) {
+      const draft = richContext("duplicates");
+      draft.composer.setRichText(["see ", atom], [payload], [undefined]);
+      await shortcut(api).handler(draft.ctx);
+    }
+    expect(readStore(storePath("duplicates"))).toHaveLength(2);
+    const picker = richContext("duplicates", [ARROW_DOWN, ENTER]);
+    await command(richApi()).handler([], picker.ctx);
+    expect(picker.composer.pendingImages).toEqual([image]);
+  });
+
+  test("leaves an unfinished attachment in the composer and restores the getter", async () => {
+    const original = composerDescriptor();
+    const draft = richContext("loading");
+    draft.composer.setRichText(["uploading ", atom], [image]);
+    draft.composer.waiting = true;
+    await shortcut(richApi()).handler(draft.ctx);
+
+    expect(composerDescriptor()).toEqual(original);
+    expect(draft.composer.richText()).toEqual(["uploading ", atom]);
+    expect(draft.composer.pendingImages).toEqual([image]);
+    expect(
+      draft.ctx.ui.notifications.some(
+        ({ type }) => type === "warning" || type === "error",
+      ),
+    ).toBeTrue();
+    const picker = richContext("loading", [ESCAPE]);
+    await command(richApi()).handler([], picker.ctx);
+    expect(picker.ctx.ui.renders).toHaveLength(0);
+  });
 });
 
 describe("prompt stash extension factory", () => {

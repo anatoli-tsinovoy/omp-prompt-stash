@@ -4,7 +4,7 @@
 
 ## Requirements
 
-- [Oh My Pi](https://github.com/can1357/oh-my-pi) 19.2.1 or later
+- [Oh My Pi](https://github.com/can1357/oh-my-pi) 19.8.14 or later
 
 ## Install
 
@@ -22,8 +22,10 @@ Start a new OMP session after installing or changing the global shortcut.
 
 The default global shortcut is `Ctrl+H`:
 
-- With text in the editor, it saves that text to the current session's stash, clears the editor, and shows the saved-item count.
-- With an empty editor, it opens the stash picker. Select an item and press `Enter` to restore its full text to the editor.
+- With a draft in the editor, it saves the draft to the current session's stash, clears the editor, and shows the saved-item count.
+- With an empty editor, it opens the stash picker. Select an item and press `Enter` to restore the draft, including attached images and resolved links such as `pr://123`.
+
+You can stash an image on its own. Wait for attachments to finish loading before stashing. Older text-only entries still open, but missing attachments and link targets can't be recovered from their labels.
 
 Use `/prompt-stash` to open the current session's picker directly. It does not submit a prompt.
 
@@ -96,7 +98,7 @@ For a project-only override, create or update `.omp/plugin-overrides.json` in th
 | `deleteShortcuts`    | string, `"ctrl+r,delete"`     | Comma-separated picker shortcuts for deleting the selected item. Set to `"none"` to disable. The defaults intentionally avoid `Ctrl+D`, which is OMP's global TUI exit. |
 | `deleteAllShortcuts` | string, `"ctrl+x"`            | Comma-separated picker shortcuts that request deletion of all items. Set to `"none"` to disable.                                                                        |
 | `storeFile`          | string, `"prompt-stash.json"` | File name used inside the session's prompt-stash directory. Path components are ignored, so this cannot place data outside that directory.                              |
-| `deduplicate`        | boolean, `true`               | When saving a prompt, removes older saved entries with the same text.                                                                                                   |
+| `deduplicate`        | boolean, `true`               | Removes older entries with identical content and attachments.                                                                                                           |
 | `popupWidth`         | number, `92` (minimum `40`)   | Preferred picker width. Values above `92` use the large size; `92` and below use the medium size because pi-tui does not expose exact cell-width control.               |
 | `listRows`           | number, `10` (minimum `1`)    | Number of visible saved-prompt rows before the picker scrolls.                                                                                                          |
 
@@ -112,7 +114,7 @@ Stashes are isolated by OMP session. By default, each session is stored at:
 
 When OMP sets `PI_CODING_AGENT_DIR`, that active agent directory replaces `~/.omp/agent`; `PI_CONFIG_DIR` controls the OMP configuration root when no active agent directory is set. `<session>` is derived from OMP's session ID (or its session filename when necessary) and is sanitized for a safe directory name.
 
-The plugin creates its stash directories with mode `0700` and writes the JSON store atomically with mode `0600`. The saved content is local prompt text, including any sensitive material you place in the editor. It is not sent by this plugin to a network service, but protect your account and filesystem accordingly. Delete individual entries or use delete-all when the content is no longer needed.
+The plugin creates its stash directories with mode `0700` and writes the JSON store atomically with mode `0600`. The store includes prompt text, link targets, and attachment data, not just filenames. It is not encrypted or sent by this plugin to a network service. Delete individual entries or use delete-all when the content is no longer needed.
 
 ### Legacy data migration
 
@@ -156,7 +158,7 @@ Edits in the linked checkout are used by OMP. Start a new OMP session and use `C
 
 ## Non-destructive behavior
 
-The plugin only saves editor text when you explicitly stash it, restores a selected saved item into the editor, and removes saved items only through its delete actions. It does not submit prompts, alter conversations, modify project files, or delete legacy stash files.
+The plugin only saves drafts when you explicitly stash them. Restoring an item leaves it in the stash. The plugin does not submit prompts, alter conversations, modify project files, or delete legacy stash files.
 
 ## License
 

@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { getAgentDir, getPluginsLockfile } from "@oh-my-pi/pi-utils";
 import { computed, jsx, signal } from "@oh-my-pi/pi-tui";
@@ -17,6 +18,7 @@ import type {
   Reactive,
   UiProps,
 } from "@oh-my-pi/pi-tui";
+import { captureDraft, clearDraft, type Draft, restoreDraft } from "./draft";
 
 type PickerProps = UiProps<"picker">;
 type PickerAction = NonNullable<PickerProps["actions"]>[number];
@@ -33,9 +35,8 @@ const DEFAULT_DELETE_ALL_SHORTCUTS = "ctrl+x";
 const DEFAULT_POPUP_WIDTH = 92;
 const DEFAULT_LIST_ROWS = 10;
 
-interface StashItem {
+interface StashItem extends Draft {
   id: string;
-  text: string;
   createdAt: string;
 }
 
@@ -329,21 +330,13 @@ function loadStore(path: string): StashStore {
   }
 }
 
-function loadItems(path: string): StashItem[] {
-  return loadStore(path).items;
-}
-
-function saveItems(
-  path: string,
-  items: StashItem[],
-  legacyMigrationComplete = loadStore(path).legacyMigrationComplete === true,
-): void {
+function saveItems(path: string, items: StashItem[]): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tempPath = `${path}.tmp-${process.pid}`;
   const store: StashStore = {
     version: STORE_VERSION,
     items,
-    ...(legacyMigrationComplete ? { legacyMigrationComplete: true } : {}),
+    legacyMigrationComplete: true,
   };
   writeFileSync(tempPath, `${JSON.stringify(store, null, 2)}\n`, {
     encoding: "utf8",
@@ -352,27 +345,27 @@ function saveItems(
   renameSync(tempPath, path);
 }
 
-function mergeLegacyStores(
+function loadMigratedItems(
   ctx: ExtensionContext,
   targetPath: string,
   settings: PromptStashSettings,
-): void {
+): StashItem[] {
   const targetStore = loadStore(targetPath);
-  if (targetStore.legacyMigrationComplete) return;
+  if (targetStore.legacyMigrationComplete) return targetStore.items;
 
   const byId = new Map(targetStore.items.map((item) => [item.id, item]));
   for (const legacyPath of legacyStorePaths(ctx, settings)) {
     if (!existsSync(legacyPath)) continue;
-    for (const item of loadItems(legacyPath)) {
+    for (const item of loadStore(legacyPath).items) {
       if (!byId.has(item.id)) byId.set(item.id, item);
     }
   }
 
-  saveItems(
-    targetPath,
-    [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
-    true,
+  const items = [...byId.values()].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
   );
+  saveItems(targetPath, items);
+  return items;
 }
 
 function makeId(): string {
@@ -381,17 +374,22 @@ function makeId(): string {
 
 function stashPrompt(
   ctx: ExtensionContext,
-  text: string,
+  draft: Draft,
   settings: PromptStashSettings,
 ): number {
   const path = storePath(ctx, settings);
-  mergeLegacyStores(ctx, path, settings);
-  const now = new Date().toISOString();
-  const loaded = loadItems(path);
-  const existing = settings.deduplicate
-    ? loaded.filter((item) => item.text !== text)
+  const loaded = loadMigratedItems(ctx, path, settings);
+  const items = settings.deduplicate
+    ? loaded.filter(
+        (item) =>
+          item.text !== draft.text || !isDeepStrictEqual(item.rich, draft.rich),
+      )
     : loaded;
-  const items = [{ id: makeId(), text, createdAt: now }, ...existing];
+  items.unshift({
+    id: makeId(),
+    ...draft,
+    createdAt: new Date().toISOString(),
+  });
   saveItems(path, items);
   return items.length;
 }
@@ -488,20 +486,22 @@ function pickerItems(
   });
 }
 
-async function openStashPopup(ctx: ExtensionContext): Promise<void> {
+async function openStashPopup(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+): Promise<void> {
   if (!ctx.hasUI) return;
 
   const settings = settingsFor(ctx.cwd);
   const path = storePath(ctx, settings);
-  mergeLegacyStores(ctx, path, settings);
-  const initialItems = loadItems(path);
+  const initialItems = loadMigratedItems(ctx, path, settings);
   if (initialItems.length === 0) {
     ctx.ui.notify("Prompt stash is empty", "info");
     return;
   }
 
   // Tern floats the picker itself; a custom overlay would nest and clip it.
-  const restored = await ctx.ui.custom<string | null>(
+  const restored = await ctx.ui.custom<Draft | null>(
     (_ui, _theme, _keybindings, done) => {
       const items = signal(initialItems);
       const query = signal("");
@@ -553,7 +553,7 @@ async function openStashPopup(ctx: ExtensionContext): Promise<void> {
 
       const restoreSelected = (): void => {
         const item = results()[selected()];
-        if (item) done(item.text);
+        if (item) done(item);
       };
 
       const selectById = (id: string): boolean => {
@@ -702,26 +702,29 @@ async function openStashPopup(ctx: ExtensionContext): Promise<void> {
   );
 
   if (restored !== null) {
-    ctx.ui.setEditorText(restored);
+    restoreDraft(pi, ctx, restored);
   }
 }
 
 let stashShortcutOpen = false;
 
-async function toggleStash(ctx: ExtensionContext): Promise<void> {
+async function toggleStash(
+  pi: ExtensionAPI,
+  ctx: ExtensionContext,
+): Promise<void> {
   if (stashShortcutOpen) return;
-  const settings = settingsFor(ctx.cwd);
-  const text = ctx.ui.getEditorText() ?? "";
-  if (text.length > 0) {
-    const count = stashPrompt(ctx, text, settings);
-    ctx.ui.setEditorText("");
+  const draft = captureDraft(pi, ctx);
+  if (!draft) return;
+  if (draft.text.length > 0 || draft.rich) {
+    const count = stashPrompt(ctx, draft, settingsFor(ctx.cwd));
+    clearDraft(pi, ctx);
     ctx.ui.notify(`Stashed prompt (${count} total)`, "info");
     return;
   }
 
   stashShortcutOpen = true;
   try {
-    await openStashPopup(ctx);
+    await openStashPopup(pi, ctx);
   } finally {
     stashShortcutOpen = false;
   }
@@ -736,17 +739,17 @@ export default function promptStash(pi: ExtensionAPI): void {
       >[0],
       {
         description: "Stash current prompt or restore from prompt stash",
-        handler: async (ctx) => toggleStash(ctx),
+        handler: async (ctx) => toggleStash(pi, ctx),
       },
     );
   }
 
   pi.registerCommand("prompt-stash", {
     description: "Open the per-session prompt stash popup",
-    handler: async (_args, ctx) => openStashPopup(ctx),
+    handler: async (_args, ctx) => openStashPopup(pi, ctx),
   });
   pi.on("session_start", (_event, ctx) => {
     const settings = settingsFor(ctx.cwd);
-    mergeLegacyStores(ctx, storePath(ctx, settings), settings);
+    loadMigratedItems(ctx, storePath(ctx, settings), settings);
   });
 }
