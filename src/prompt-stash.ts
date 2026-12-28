@@ -663,6 +663,9 @@ async function openStashPopup(
         noun: "prompts",
         size: settings.popupWidth > DEFAULT_POPUP_WIDTH ? "lg" : "md",
         layout: "rows",
+        // Tern's regular virtual rows can mount blank at fractional UI scales
+        // (e.g. two prompts at 16px) until the selection changes.
+        density: "snug",
         preview: "none",
         query,
         placeholder: "Search stashed prompts…",
